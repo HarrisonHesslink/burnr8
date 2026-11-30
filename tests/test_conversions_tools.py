@@ -20,7 +20,7 @@ def _conversion_action_row(
     default_value=0.0,
     always_use_default=False,
     attribution_model="GOOGLE_ADS_LAST_CLICK",
-    most_recent_conversion="2026-04-01 12:00:00",
+    app_id=None,
     click_lookback_days=30,
     view_lookback_days=1,
     include_in_conversions=True,
@@ -40,7 +40,7 @@ def _conversion_action_row(
             "attribution_model_settings": {
                 "attribution_model": attribution_model,
             },
-            "most_recent_conversion_date": most_recent_conversion,
+            **({"app_id": app_id} if app_id is not None else {}),
             "click_through_lookback_window_days": click_lookback_days,
             "view_through_lookback_window_days": view_lookback_days,
             "include_in_conversions_metric": include_in_conversions,
@@ -81,9 +81,11 @@ class TestValidationSets:
 
     def test_valid_categories(self):
         assert "PURCHASE" in VALID_CONVERSION_CATEGORIES
-        assert "LEAD" in VALID_CONVERSION_CATEGORIES
+        assert "SUBMIT_LEAD_FORM" in VALID_CONVERSION_CATEGORIES
         assert "SIGNUP" in VALID_CONVERSION_CATEGORIES
-        assert len(VALID_CONVERSION_CATEGORIES) == 8
+        # API v23 has no plain LEAD category.
+        assert "LEAD" not in VALID_CONVERSION_CATEGORIES
+        assert len(VALID_CONVERSION_CATEGORIES) == 9
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +100,9 @@ class TestListConversionActionsNewFields:
             {
                 "FROM conversion_action": [
                     _conversion_action_row(
-                        most_recent_conversion="2026-04-01 12:00:00",
+                        action_type="GOOGLE_PLAY_DOWNLOAD",
+                        category="DOWNLOAD",
+                        app_id="com.example.app",
                         click_lookback_days=30,
                         view_lookback_days=1,
                         include_in_conversions=True,
@@ -113,7 +117,7 @@ class TestListConversionActionsNewFields:
         assert isinstance(result, list)
         assert len(result) == 1
         row = result[0]
-        assert row["most_recent_conversion"] == "2026-04-01 12:00:00"
+        assert row["app_id"] == "com.example.app"
         assert row["click_lookback_days"] == 30
         assert row["view_lookback_days"] == 1
         assert row["include_in_conversions"] is True
@@ -143,7 +147,7 @@ class TestListConversionActionsNewFields:
         result = tool(customer_id="1234567890")
 
         row = result[0]
-        assert row["most_recent_conversion"] is None
+        assert row["app_id"] is None
         assert row["click_lookback_days"] is None
         assert row["view_lookback_days"] is None
         assert row["include_in_conversions"] is None
@@ -167,10 +171,10 @@ class TestListConversionActionsNewFields:
             "default_value",
             "always_use_default_value",
             "attribution_model",
-            "most_recent_conversion",
             "click_lookback_days",
             "view_lookback_days",
             "include_in_conversions",
+            "app_id",
         }
         assert set(result[0].keys()) == expected_keys
 
@@ -272,11 +276,11 @@ class TestListConversionActionsCategoryFilter:
     def test_category_case_insensitive(self, mock_ads_client):
         set_active_account("1234567890")
         mock_ads_client["set_gaql"](
-            {"FROM conversion_action": [_conversion_action_row(category="LEAD")]}
+            {"FROM conversion_action": [_conversion_action_row(category="SUBMIT_LEAD_FORM")]}
         )
 
         tool = _register_tool("list_conversion_actions")
-        result = tool(customer_id="1234567890", category="lead")
+        result = tool(customer_id="1234567890", category="submit_lead_form")
 
         assert isinstance(result, list)
 
@@ -316,13 +320,13 @@ class TestListConversionActionsCategoryFilter:
         mock_ads_client["set_gaql"](
             {
                 "FROM conversion_action": [
-                    _conversion_action_row(status="ENABLED", category="LEAD"),
+                    _conversion_action_row(status="ENABLED", category="SUBMIT_LEAD_FORM"),
                 ],
             }
         )
 
         tool = _register_tool("list_conversion_actions")
-        result = tool(customer_id="1234567890", status="ENABLED", category="LEAD")
+        result = tool(customer_id="1234567890", status="ENABLED", category="SUBMIT_LEAD_FORM")
 
         assert isinstance(result, list)
         assert len(result) == 1
@@ -335,16 +339,16 @@ class TestListConversionActionsCategoryFilter:
         with patch("burnr8.tools.conversions.run_gaql") as mock_rg:
             def _capture(_client, _cid, query, limit=0):
                 queries.append(query)
-                return [_conversion_action_row(status="ENABLED", category="LEAD")]
+                return [_conversion_action_row(status="ENABLED", category="SUBMIT_LEAD_FORM")]
 
             mock_rg.side_effect = _capture
 
             tool = _register_tool("list_conversion_actions")
-            tool(customer_id="1234567890", status="ENABLED", category="LEAD")
+            tool(customer_id="1234567890", status="ENABLED", category="SUBMIT_LEAD_FORM")
 
         assert len(queries) == 1
         assert "conversion_action.status = 'ENABLED'" in queries[0]
-        assert "conversion_action.category = 'LEAD'" in queries[0]
+        assert "conversion_action.category = 'SUBMIT_LEAD_FORM'" in queries[0]
         assert " AND " in queries[0]
 
 
@@ -395,7 +399,8 @@ class TestGetConversionActionNewFields:
                 "FROM conversion_action": [
                     _conversion_action_row(
                         cid="700",
-                        most_recent_conversion="2026-03-15 09:30:00",
+                        action_type="GOOGLE_PLAY_IN_APP_PURCHASE",
+                        app_id="com.example.app",
                         click_lookback_days=90,
                         view_lookback_days=7,
                         include_in_conversions=False,
@@ -407,7 +412,7 @@ class TestGetConversionActionNewFields:
         tool = _register_tool("get_conversion_action")
         result = tool(conversion_action_id="700", customer_id="1234567890")
 
-        assert result["most_recent_conversion"] == "2026-03-15 09:30:00"
+        assert result["app_id"] == "com.example.app"
         assert result["click_lookback_days"] == 90
         assert result["view_lookback_days"] == 7
         assert result["include_in_conversions"] is False
@@ -432,3 +437,249 @@ class TestNoActiveAccount:
 
         assert result["error"] is True
         assert "No customer_id" in result["message"]
+
+
+# ---------------------------------------------------------------------------
+# list/get query — fields the Google Ads API (v23) accepts
+# ---------------------------------------------------------------------------
+
+
+class TestConversionActionQuery:
+    def test_query_selects_app_id_and_not_removed_field(self):
+        from burnr8.tools.conversions import _CONVERSION_ACTION_QUERY
+
+        assert "conversion_action.app_id" in _CONVERSION_ACTION_QUERY
+        # v23 rejects this field ("Unrecognized field"), which failed every list/get call.
+        assert "most_recent_conversion_date" not in _CONVERSION_ACTION_QUERY
+
+
+# ---------------------------------------------------------------------------
+# create_conversion_action — Google Play types
+# ---------------------------------------------------------------------------
+
+
+def _created_action(mock_ads_client):
+    service = mock_ads_client["client"].get_service("ConversionActionService")
+    request = service.mutate_conversion_actions.call_args.kwargs["request"]
+    return request, request.operations[0].create
+
+
+class TestCreateGooglePlayConversionAction:
+    def test_play_install_sets_type_app_and_window(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        result = tool(
+            name="Google Play installs",
+            type="google_play_download",
+            category="DOWNLOAD",
+            app_id=" com.example.app ",
+            click_through_lookback_window_days=30,
+            customer_id="1234567890",
+        )
+
+        assert result["type"] == "GOOGLE_PLAY_DOWNLOAD"
+        assert result["app_id"] == "com.example.app"
+        assert result["click_through_lookback_window_days"] == 30
+        request, action = _created_action(mock_ads_client)
+        enums = mock_ads_client["client"].enums
+        assert action.type_ == enums.ConversionActionTypeEnum.GOOGLE_PLAY_DOWNLOAD
+        assert action.app_id == "com.example.app"
+        assert action.click_through_lookback_window_days == 30
+        assert request.validate_only is False
+
+    def test_play_in_app_purchase(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        result = tool(
+            name="Google Play in-app purchases",
+            type="GOOGLE_PLAY_IN_APP_PURCHASE",
+            category="PURCHASE",
+            app_id="com.example.app",
+            click_through_lookback_window_days=90,
+            customer_id="1234567890",
+        )
+
+        assert result["type"] == "GOOGLE_PLAY_IN_APP_PURCHASE"
+        _, action = _created_action(mock_ads_client)
+        enums = mock_ads_client["client"].enums
+        assert action.type_ == enums.ConversionActionTypeEnum.GOOGLE_PLAY_IN_APP_PURCHASE
+        assert action.app_id == "com.example.app"
+
+    def test_without_confirm_only_validates(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        result = tool(
+            name="Google Play installs",
+            type="GOOGLE_PLAY_DOWNLOAD",
+            category="DOWNLOAD",
+            app_id="com.example.app",
+            confirm=False,
+            customer_id="1234567890",
+        )
+
+        assert result["validated"] is True
+        request, _ = _created_action(mock_ads_client)
+        assert request.validate_only is True
+
+    def test_play_type_requires_app_id(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        for app_id in (None, "", "   "):
+            result = tool(name="Installs", type="GOOGLE_PLAY_DOWNLOAD", app_id=app_id, customer_id="1234567890")
+            assert result["error"] is True
+            assert "app_id is required" in result["message"]
+        service = mock_ads_client["client"].get_service("ConversionActionService")
+        service.mutate_conversion_actions.assert_not_called()
+
+    def test_rejects_an_app_id_that_is_not_a_package_name(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        for app_id in ("example", "com.example app", "1com.example", "https://play.google.com/store/apps/details?id=com.example.app"):
+            result = tool(name="Installs", type="GOOGLE_PLAY_DOWNLOAD", app_id=app_id, customer_id="1234567890")
+            assert result["error"] is True, app_id
+            assert "Invalid app_id" in result["message"]
+
+    def test_app_id_not_allowed_for_web_types(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        result = tool(name="Purchase", type="WEBPAGE", app_id="com.example.app", customer_id="1234567890")
+        assert result["error"] is True
+        assert "only applies to Google Play" in result["message"]
+
+    def test_lookback_window_bounds(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        for days in (0, 91, -5):
+            result = tool(
+                name="Installs",
+                type="GOOGLE_PLAY_DOWNLOAD",
+                app_id="com.example.app",
+                click_through_lookback_window_days=days,
+                customer_id="1234567890",
+            )
+            assert result["error"] is True
+            assert "between 1 and 90" in result["message"]
+
+    def test_web_type_unchanged_when_new_args_omitted(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        result = tool(name="Sign up", type="UPLOAD_CLICKS", category="SIGNUP", customer_id="1234567890")
+        assert result["type"] == "UPLOAD_CLICKS"
+        assert result["app_id"] is None
+        assert result["click_through_lookback_window_days"] is None
+
+
+# ---------------------------------------------------------------------------
+# create_conversion_action — against the real Google Ads API v23 enums
+# ---------------------------------------------------------------------------
+
+
+def _use_real_enums(mock_ads_client):
+    """Swap the MagicMock enums (which accept any name) for the installed library's v23 enums."""
+    from google.ads.googleads.v23.enums.types.conversion_action_category import ConversionActionCategoryEnum
+    from google.ads.googleads.v23.enums.types.conversion_action_counting_type import (
+        ConversionActionCountingTypeEnum,
+    )
+    from google.ads.googleads.v23.enums.types.conversion_action_status import ConversionActionStatusEnum
+    from google.ads.googleads.v23.enums.types.conversion_action_type import ConversionActionTypeEnum
+
+    enums = mock_ads_client["client"].enums
+    enums.ConversionActionTypeEnum = ConversionActionTypeEnum.ConversionActionType
+    enums.ConversionActionCategoryEnum = ConversionActionCategoryEnum.ConversionActionCategory
+    enums.ConversionActionCountingTypeEnum = ConversionActionCountingTypeEnum.ConversionActionCountingType
+    enums.ConversionActionStatusEnum = ConversionActionStatusEnum.ConversionActionStatus
+    return enums
+
+
+class TestCreateConversionActionRealEnums:
+    def test_every_accepted_type_resolves(self, mock_ads_client):
+        from burnr8.tools.conversions import VALID_CONVERSION_TYPES
+
+        set_active_account("1234567890")
+        enums = _use_real_enums(mock_ads_client)
+        tool = _register_tool("create_conversion_action")
+        for type_name in sorted(VALID_CONVERSION_TYPES):
+            app_id = "com.example.app" if type_name.startswith("GOOGLE_PLAY") else None
+            result = tool(name=f"{type_name} action", type=type_name, category="DEFAULT", app_id=app_id,
+                          confirm=False, customer_id="1234567890")
+            assert result.get("validated") is True, (type_name, result)
+        _, action = _created_action(mock_ads_client)
+        assert action.type_ == enums.ConversionActionTypeEnum.WEBPAGE  # last in sorted order
+
+    def test_store_visits_are_refused_as_read_only(self, mock_ads_client):
+        set_active_account("1234567890")
+        _use_real_enums(mock_ads_client)
+        tool = _register_tool("create_conversion_action")
+        for type_name in ("STORE_VISIT", "store_visits"):
+            result = tool(name="Store visits", type=type_name, confirm=False, customer_id="1234567890")
+            assert result["error"] is True
+            assert "read-only" in result["message"]
+        service = mock_ads_client["client"].get_service("ConversionActionService")
+        service.mutate_conversion_actions.assert_not_called()
+
+    def test_categories_resolve_or_explain(self, mock_ads_client):
+        set_active_account("1234567890")
+        _use_real_enums(mock_ads_client)
+        tool = _register_tool("create_conversion_action")
+        for category in sorted(VALID_CONVERSION_CATEGORIES):
+            result = tool(name=f"{category} action", type="WEBPAGE", category=category, confirm=False,
+                          customer_id="1234567890")
+            assert result.get("validated") is True, (category, result)
+        # v23 has no plain LEAD category: refused up front, never an AttributeError.
+        result = tool(name="Lead", type="WEBPAGE", category="LEAD", confirm=False, customer_id="1234567890")
+        assert result["error"] is True
+        assert "SUBMIT_LEAD_FORM" in result["message"]
+
+
+class TestPlayValueSettingsAndTypeKey:
+    def test_play_actions_without_a_value_send_no_value_settings(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        for type_name in ("GOOGLE_PLAY_DOWNLOAD", "GOOGLE_PLAY_IN_APP_PURCHASE"):
+            result = tool(name="Play", type=type_name, app_id="com.example.app", customer_id="1234567890")
+            _, action = _created_action(mock_ads_client)
+            # The API rejects always_use_default_value=false on installs, the tool's default.
+            assert "value_settings" not in action._mock_children, type_name
+            assert result["default_value"] is None and result["always_use_default_value"] is None
+
+    def test_play_install_value_always_uses_the_default(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        result = tool(name="Installs", type="GOOGLE_PLAY_DOWNLOAD", app_id="com.example.app", default_value=2.5,
+                      customer_id="1234567890")
+        _, action = _created_action(mock_ads_client)
+        assert action.value_settings.default_value == 2.5
+        assert action.value_settings.always_use_default_value is True
+        assert result["default_value"] == 2.5 and result["always_use_default_value"] is True
+
+    def test_play_purchase_takes_a_fallback_value_but_not_always_use(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        result = tool(name="Purchases", type="GOOGLE_PLAY_IN_APP_PURCHASE", app_id="com.example.app",
+                      default_value=9.99, customer_id="1234567890")
+        _, action = _created_action(mock_ads_client)
+        assert action.value_settings.default_value == 9.99
+        assert "always_use_default_value" not in action.value_settings._mock_children
+        assert result["default_value"] == 9.99 and result["always_use_default_value"] is None
+
+        refused = tool(name="Purchases", type="GOOGLE_PLAY_IN_APP_PURCHASE", app_id="com.example.app",
+                       always_use_default_value=True, customer_id="1234567890")
+        assert refused["error"] is True
+        assert "report their own value" in refused["message"]
+
+    def test_web_actions_still_send_value_settings(self, mock_ads_client):
+        set_active_account("1234567890")
+        tool = _register_tool("create_conversion_action")
+        tool(name="Purchase", type="WEBPAGE", category="PURCHASE", default_value=9.99, customer_id="1234567890")
+        _, action = _created_action(mock_ads_client)
+        assert action.value_settings.default_value == 9.99
+
+    def test_list_and_get_read_the_proto_plus_type_key(self, mock_ads_client):
+        set_active_account("1234567890")
+        row = _conversion_action_row(action_type="GOOGLE_PLAY_DOWNLOAD")
+        row["conversion_action"]["type_"] = row["conversion_action"].pop("type")
+        mock_ads_client["set_gaql"]({"FROM conversion_action": [row]})
+        result = _register_tool("list_conversion_actions")(customer_id="1234567890")
+        assert result[0]["type"] == "GOOGLE_PLAY_DOWNLOAD"
+        got = _register_tool("get_conversion_action")(conversion_action_id="700", customer_id="1234567890")
+        assert got["type"] == "GOOGLE_PLAY_DOWNLOAD"

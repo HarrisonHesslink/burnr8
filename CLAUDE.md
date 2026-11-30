@@ -58,7 +58,7 @@ src/burnr8/
 | Budgets | 4 | list/create/update + remove_orphan_budgets |
 | Reporting | 5 | campaign/ad group/keyword perf, search terms, raw GAQL (all save CSV to ~/.burnr8/reports/) |
 | Extensions | 6 | list account/campaign/ad-group assets; create account-level sitelinks; remove links |
-| Conversions | 4 | list/get/create/update conversion actions |
+| Conversions | 4 | list/get/create/update conversion actions (create covers web, upload, call and Google Play install/in-app purchase types) |
 | Compound | 3 | quick_audit, launch_campaign, cleanup_wasted_spend |
 | Adjustments | 11 | device bids, ad schedules, location targets, geo presence |
 | Goals | 5 | conversion goals, campaign-level goal overrides |
@@ -102,6 +102,10 @@ src/burnr8/
 - **`or` with empty collections**: `container.get("key") or default` silently drops empty lists/dicts/deques (they're falsy). Use `is None` checks.
 - **v30 mutate pattern**: All mutate calls must use request objects via `build_mutate_request()` helper. `client.get_type()` returns a proto **instance**, not a class — direct kwargs were removed in SDK v30.
 - **`campaign.start_date` / `campaign.end_date`**: Removed in newer API versions. Do not include in GAQL queries.
+- **Enum names drift between API versions**: v23 has no `ConversionActionTypeEnum.STORE_VISIT` (its `STORE_VISITS` is read-only) and no plain `LEAD` category. Resolve only the member a call needs (`getattr`) instead of building whole maps, and test enum names against the installed library's real enums: `MockGoogleAdsClient` enums accept any name.
+- **`conversion_action.most_recent_conversion_date`**: Not in v23 ("Unrecognized field").
+- **GAQL rows name `type` fields `type_`**: `proto_to_dict` keys by the proto descriptor name, so any `.type` field (conversion action, device, ad group, ad, asset) arrives as `type_`. Conversions read both; other tools that read `get("type")` still get `None`.
+- **Google Play conversion actions**: `GOOGLE_PLAY_DOWNLOAD` / `GOOGLE_PLAY_IN_APP_PURCHASE` need `app_id` and a linked Play account. Observed with `validate_only` on v23: installs reject `value_settings.always_use_default_value=false` (true is accepted); in-app purchases reject `always_use_default_value=true` (a `default_value` is accepted). A second action for the same app and type appears to fail on `app_id` with `request_error: UNKNOWN` ("The error code is not in this version").
 
 ## Bidding Strategies
 

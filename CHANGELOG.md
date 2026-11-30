@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `create_conversion_action` failed for every type with an `AttributeError`: it built its enum maps eagerly, and API v23 has no `ConversionActionTypeEnum.STORE_VISIT` and no plain `LEAD` category. It now resolves only the requested member. `STORE_VISIT` is refused (v23's `STORE_VISITS` is read-only), and the `LEAD` create category is replaced by `SUBMIT_LEAD_FORM` and `IMPORTED_LEAD`, which the list filter also uses instead of `LEAD`.
+- `list_conversion_actions` and `get_conversion_action` failed on every call because v23 rejects `conversion_action.most_recent_conversion_date`. The field is dropped, and both tools now return `type` (they read `type` while rows carry `type_`) and `app_id`.
+
 - Refresh vulnerable runtime/development locks and update the lockfile compiler and security scanner for the patched toolchain.
 - Keep all existing provider credentials and financial settings when rerunning setup, including the Reddit conversion token; quote values correctly and hide secret prompts.
 - Redact credentials from Meta and Google SEO error metadata before truncation and refuse provider redirects.
@@ -17,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `create_conversion_action` creates Google Play conversion actions: `GOOGLE_PLAY_DOWNLOAD` (installs) and `GOOGLE_PLAY_IN_APP_PURCHASE`, with a required `app_id` (Android package name) and an optional `click_through_lookback_window_days` (1-90). Requires a Google Play account linked to the Google Ads account. Value settings follow what API v23 accepts: an install value always uses the default value, an in-app purchase can take a fallback `default_value` but not `always_use_default_value=true`, and without a value neither type sends value settings.
 - Twenty-three Reddit Ads v3 tools for business/account/profile/pixel discovery and health diagnostics, inventory, community targeting search, paginated CSV reports, paused campaigns/ad groups/ads, reversible status controls, and USD budget/spend-cap updates
 - Explicit account-level Google sitelink creation, listing, and link removal alongside existing campaign and ad-group scopes
 - Reddit image/video imports from hosted HTTPS URLs, asynchronous upload/post status checks, structured ad-post creation, and placement preview links; every new campaign/ad group/ad starts paused and every write defaults to preview

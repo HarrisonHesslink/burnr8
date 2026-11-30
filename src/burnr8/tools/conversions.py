@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Annotated
 
 from pydantic import Field
@@ -22,10 +23,10 @@ _CONVERSION_ACTION_QUERY = """
         conversion_action.value_settings.default_value,
         conversion_action.value_settings.always_use_default_value,
         conversion_action.attribution_model_settings.attribution_model,
-        conversion_action.most_recent_conversion_date,
         conversion_action.click_through_lookback_window_days,
         conversion_action.view_through_lookback_window_days,
-        conversion_action.include_in_conversions_metric
+        conversion_action.include_in_conversions_metric,
+        conversion_action.app_id
     FROM conversion_action
 """
 
@@ -34,14 +35,22 @@ VALID_CONVERSION_TYPES = {
     "UPLOAD_CLICKS",
     "UPLOAD_CALLS",
     "CLICK_TO_CALL",
-    "STORE_VISIT",
+    "GOOGLE_PLAY_DOWNLOAD",
+    "GOOGLE_PLAY_IN_APP_PURCHASE",
 }
+# Google Play conversions are tied to an Android app (requires a linked Google Play account).
+APP_CONVERSION_TYPES = {"GOOGLE_PLAY_DOWNLOAD", "GOOGLE_PLAY_IN_APP_PURCHASE"}
+# Store visit actions exist only when Google creates them (STORE_VISITS is read-only in v23).
+_READ_ONLY_CONVERSION_TYPES = {"STORE_VISIT", "STORE_VISITS"}
+# Android application ID (package name), e.g. com.example.app
+_ANDROID_PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
 VALID_CONVERSION_CATEGORIES = {
     "DEFAULT",
     "PAGE_VIEW",
     "PURCHASE",
     "SIGNUP",
-    "LEAD",
+    "SUBMIT_LEAD_FORM",
+    "IMPORTED_LEAD",
     "DOWNLOAD",
     "ADD_TO_CART",
     "BEGIN_CHECKOUT",
@@ -115,17 +124,17 @@ def register(mcp: FastMCP) -> None:
                 {
                     "id": ca.get("id"),
                     "name": ca.get("name"),
-                    "type": ca.get("type"),
+                    "type": ca.get("type_", ca.get("type")),
                     "category": ca.get("category"),
                     "status": ca.get("status"),
                     "counting_type": ca.get("counting_type"),
                     "default_value": vs.get("default_value"),
                     "always_use_default_value": vs.get("always_use_default_value"),
                     "attribution_model": am.get("attribution_model"),
-                    "most_recent_conversion": ca.get("most_recent_conversion_date"),
                     "click_lookback_days": ca.get("click_through_lookback_window_days"),
                     "view_lookback_days": ca.get("view_through_lookback_window_days"),
                     "include_in_conversions": ca.get("include_in_conversions_metric"),
+                    "app_id": ca.get("app_id"),
                 }
             )
         return results
@@ -155,17 +164,17 @@ def register(mcp: FastMCP) -> None:
             return {
                 "id": ca.get("id"),
                 "name": ca.get("name"),
-                "type": ca.get("type"),
+                "type": ca.get("type_", ca.get("type")),
                 "category": ca.get("category"),
                 "status": ca.get("status"),
                 "counting_type": ca.get("counting_type"),
                 "default_value": vs.get("default_value"),
                 "always_use_default_value": vs.get("always_use_default_value"),
                 "attribution_model": am.get("attribution_model"),
-                "most_recent_conversion": ca.get("most_recent_conversion_date"),
                 "click_lookback_days": ca.get("click_through_lookback_window_days"),
                 "view_lookback_days": ca.get("view_through_lookback_window_days"),
                 "include_in_conversions": ca.get("include_in_conversions_metric"),
+                "app_id": ca.get("app_id"),
             }
         return {"error": True, "message": "Conversion action not found"}
 
@@ -174,12 +183,18 @@ def register(mcp: FastMCP) -> None:
     def create_conversion_action(
         name: Annotated[str, Field(description="Name for the conversion action (e.g. 'Purchase', 'Sign Up')")],
         type: Annotated[
-            str, Field(description="Conversion type: WEBPAGE, UPLOAD_CLICKS, UPLOAD_CALLS, CLICK_TO_CALL, STORE_VISIT")
+            str,
+            Field(
+                description="Conversion type: WEBPAGE, UPLOAD_CLICKS, UPLOAD_CALLS, CLICK_TO_CALL, "
+                "GOOGLE_PLAY_DOWNLOAD (Play installs) or GOOGLE_PLAY_IN_APP_PURCHASE (Play in-app purchases). "
+                "Google Play types need app_id and a Google Play account linked to the Google Ads account."
+            ),
         ] = "WEBPAGE",
         category: Annotated[
             str,
             Field(
-                description="Conversion category: DEFAULT, PAGE_VIEW, PURCHASE, SIGNUP, LEAD, DOWNLOAD, ADD_TO_CART, BEGIN_CHECKOUT"
+                description="Conversion category: DEFAULT, PAGE_VIEW, PURCHASE, SIGNUP, SUBMIT_LEAD_FORM, IMPORTED_LEAD, "
+                "DOWNLOAD, ADD_TO_CART, BEGIN_CHECKOUT"
             ),
         ] = "DEFAULT",
         counting_type: Annotated[
@@ -189,17 +204,33 @@ def register(mcp: FastMCP) -> None:
         always_use_default_value: Annotated[
             bool, Field(description="If true, always use the default value instead of transaction-specific values")
         ] = False,
+        app_id: Annotated[
+            str | None,
+            Field(
+                description="Android application ID (package name, e.g. com.example.app). "
+                "Required for GOOGLE_PLAY_* types, not allowed for others."
+            ),
+        ] = None,
+        click_through_lookback_window_days: Annotated[
+            int | None,
+            Field(description="Click-through conversion window in days (1-90). Omit for Google's default."),
+        ] = None,
         confirm: Annotated[bool, Field(description="Must be true to execute.")] = False,
         customer_id: Annotated[
             str | None, Field(description="Google Ads customer ID (no dashes). Uses active account if not provided.")
         ] = None,
     ) -> dict:
-        """Create a new conversion action for tracking sign-ups, purchases, etc. Starts ENABLED by default."""
+        """Create a new conversion action for tracking sign-ups, purchases, app installs, etc. Starts ENABLED by default."""
         customer_id, cid_err = require_customer_id(customer_id)
         if cid_err:
             return cid_err
 
         type_upper = type.upper()  # noqa: A001 — shadows builtin but is the MCP API parameter name
+        if type_upper in _READ_ONLY_CONVERSION_TYPES:
+            return {
+                "error": True,
+                "message": "Store visit conversion actions are created by Google and are read-only in the API.",
+            }
         if type_upper not in VALID_CONVERSION_TYPES:
             return {
                 "error": True,
@@ -220,6 +251,32 @@ def register(mcp: FastMCP) -> None:
                 "message": f"Invalid counting_type '{counting_type}'. Must be one of: {', '.join(sorted(VALID_COUNTING_TYPES))}",
             }
 
+        app_id_clean = app_id.strip() if app_id is not None else None
+        if type_upper in APP_CONVERSION_TYPES:
+            if not app_id_clean:
+                return {"error": True, "message": f"app_id is required for {type_upper} (the Android package name)."}
+            if not _ANDROID_PACKAGE_RE.match(app_id_clean):
+                return {
+                    "error": True,
+                    "message": f"Invalid app_id '{app_id}'. Use the Android package name, e.g. com.example.app.",
+                }
+        elif app_id_clean:
+            return {
+                "error": True,
+                "message": f"app_id only applies to Google Play types ({', '.join(sorted(APP_CONVERSION_TYPES))}).",
+            }
+
+        if type_upper == "GOOGLE_PLAY_IN_APP_PURCHASE" and always_use_default_value:
+            # Observed with validate_only on API v23: always_use_default_value=true is rejected here.
+            return {
+                "error": True,
+                "message": "Google Play in-app purchases report their own value, so always_use_default_value can't be true. "
+                "default_value is still allowed.",
+            }
+
+        if click_through_lookback_window_days is not None and not 1 <= click_through_lookback_window_days <= 90:
+            return {"error": True, "message": "click_through_lookback_window_days must be between 1 and 90."}
+
         client = get_client()
         conversion_action_service = client.get_service("ConversionActionService")
 
@@ -229,26 +286,30 @@ def register(mcp: FastMCP) -> None:
         action.name = name
         action.status = client.enums.ConversionActionStatusEnum.ENABLED
 
-        type_map = {
-            "WEBPAGE": client.enums.ConversionActionTypeEnum.WEBPAGE,
-            "UPLOAD_CLICKS": client.enums.ConversionActionTypeEnum.UPLOAD_CLICKS,
-            "UPLOAD_CALLS": client.enums.ConversionActionTypeEnum.UPLOAD_CALLS,
-            "CLICK_TO_CALL": client.enums.ConversionActionTypeEnum.CLICK_TO_CALL,
-            "STORE_VISIT": client.enums.ConversionActionTypeEnum.STORE_VISIT,
-        }
-        action.type_ = type_map[type_upper]
+        # Resolve only the requested enum members. Building every member eagerly crashed the
+        # whole tool whenever one name was missing from the API version (v23 has no
+        # STORE_VISIT type member and no plain LEAD category).
+        type_enum = getattr(client.enums.ConversionActionTypeEnum, type_upper, None)
+        if type_enum is None:
+            return {
+                "error": True,
+                "message": f"Conversion type '{type_upper}' is not available in this Google Ads API version.",
+            }
+        category_enum = getattr(client.enums.ConversionActionCategoryEnum, category_upper, None)
+        if category_enum is None:
+            return {
+                "error": True,
+                "message": f"Category '{category_upper}' is not available in this Google Ads API version. "
+                "For leads use a specific category such as SUBMIT_LEAD_FORM or IMPORTED_LEAD.",
+            }
 
-        category_map = {
-            "DEFAULT": client.enums.ConversionActionCategoryEnum.DEFAULT,
-            "PAGE_VIEW": client.enums.ConversionActionCategoryEnum.PAGE_VIEW,
-            "PURCHASE": client.enums.ConversionActionCategoryEnum.PURCHASE,
-            "SIGNUP": client.enums.ConversionActionCategoryEnum.SIGNUP,
-            "LEAD": client.enums.ConversionActionCategoryEnum.LEAD,
-            "DOWNLOAD": client.enums.ConversionActionCategoryEnum.DOWNLOAD,
-            "ADD_TO_CART": client.enums.ConversionActionCategoryEnum.ADD_TO_CART,
-            "BEGIN_CHECKOUT": client.enums.ConversionActionCategoryEnum.BEGIN_CHECKOUT,
-        }
-        action.category = category_map[category_upper]
+        action.type_ = type_enum
+        if app_id_clean:
+            action.app_id = app_id_clean
+        if click_through_lookback_window_days is not None:
+            action.click_through_lookback_window_days = click_through_lookback_window_days
+
+        action.category = category_enum
 
         counting_map = {
             "ONE_PER_CLICK": client.enums.ConversionActionCountingTypeEnum.ONE_PER_CLICK,
@@ -256,8 +317,27 @@ def register(mcp: FastMCP) -> None:
         }
         action.counting_type = counting_map[counting_upper]
 
-        action.value_settings.default_value = default_value
-        action.value_settings.always_use_default_value = always_use_default_value
+        # Value settings the API accepts (validate_only, API v23): Play installs reject
+        # always_use_default_value=false, so a value sent for installs always uses it; Play
+        # in-app purchases report their own value and take an optional fallback default.
+        sent_default_value: float | None = default_value
+        sent_always_use: bool | None = always_use_default_value
+        if type_upper == "GOOGLE_PLAY_DOWNLOAD":
+            if default_value:
+                action.value_settings.default_value = default_value
+                action.value_settings.always_use_default_value = True
+                sent_always_use = True
+            else:
+                sent_default_value = sent_always_use = None
+        elif type_upper == "GOOGLE_PLAY_IN_APP_PURCHASE":
+            if default_value:
+                action.value_settings.default_value = default_value
+            else:
+                sent_default_value = None
+            sent_always_use = None
+        else:
+            action.value_settings.default_value = default_value
+            action.value_settings.always_use_default_value = always_use_default_value
 
         response = conversion_action_service.mutate_conversion_actions(
             request=build_mutate_request(
@@ -281,8 +361,10 @@ def register(mcp: FastMCP) -> None:
             "category": category_upper,
             "status": "ENABLED",
             "counting_type": counting_upper,
-            "default_value": default_value,
-            "always_use_default_value": always_use_default_value,
+            "default_value": sent_default_value,
+            "always_use_default_value": sent_always_use,
+            "app_id": app_id_clean,
+            "click_through_lookback_window_days": click_through_lookback_window_days,
         }
 
     @mcp.tool
